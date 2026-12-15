@@ -23,7 +23,7 @@ from app.models import (
     UserProfile,
     UserSubscription,
 )
-from app.schemas import AuthRequest, AuthResponse, AuthUser
+from app.schemas import AuthRequest, AuthResponse, AuthUser, ChangePasswordRequest, ProfileResponse, ProfileUpdate
 
 router = APIRouter(prefix="/api/v1/auth")
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -304,3 +304,119 @@ async def get_current_user(
 @router.get("/me", response_model=AuthUser)
 async def current_user(user: User = Depends(get_current_user)) -> AuthUser:
     return AuthUser(id=user.id, email=user.email)
+
+
+def _profile_response(user: User, profile: UserProfile) -> ProfileResponse:
+    return ProfileResponse(
+        email=user.email,
+        display_name=profile.display_name,
+        age=profile.age,
+        mobile_number=profile.mobile_number,
+    )
+
+
+@router.get("/profile", response_model=ProfileResponse)
+def get_profile(user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> ProfileResponse:
+    profile = db.get(UserProfile, user.id)
+    if profile is None:
+        profile = UserProfile(user_id=user.id, display_name=user.email.split("@", maxsplit=1)[0])
+        db.add(profile)
+        db.commit()
+        db.refresh(profile)
+    return _profile_response(user, profile)
+
+
+@router.put("/profile", response_model=ProfileResponse)
+def update_profile(
+    request: ProfileUpdate,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> ProfileResponse:
+    profile = db.get(UserProfile, user.id)
+    if profile is None:
+        profile = UserProfile(user_id=user.id, display_name=request.display_name)
+        db.add(profile)
+    profile.display_name = request.display_name
+    profile.age = request.age
+    profile.mobile_number = request.mobile_number
+    db.commit()
+    db.refresh(profile)
+    return _profile_response(user, profile)
+
+
+async def _update_supabase_password(access_token: str, new_password: str) -> None:
+    base_url, anon_key = _supabase_config()
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=5.0)) as client:
+            response = await client.put(
+                f"{base_url}/auth/v1/user",
+                headers={"apikey": anon_key, "Authorization": f"Bearer {access_token}"},
+                json={"password": new_password},
+            )
+    except httpx.TimeoutException as exc:
+        raise HTTPException(status_code=504, detail="Supabase password update timed out. Please try again.") from exc
+    except (httpx.RequestError, httpx.InvalidURL) as exc:
+        raise HTTPException(status_code=502, detail="Could not reach Supabase to update your password.") from exc
+
+    if response.status_code in {401, 403}:
+        raise HTTPException(status_code=401, detail="Your session expired. Please sign in again.")
+    if response.status_code >= 500:
+        raise HTTPException(status_code=502, detail="Supabase Auth is temporarily unavailable.")
+    if response.status_code >= 400:
+        raise HTTPException(status_code=400, detail="Supabase could not update the password. Check its password requirements.")
+
+
+@router.post("/change-password")
+async def change_password(
+    request: ChangePasswordRequest,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, str]:
+    if request.current_password == request.new_password:
+        raise HTTPException(status_code=400, detail="Choose a new password different from your current one.")
+
+    provider = get_settings().auth_provider
+    if provider == "local":
+        credential = db.get(LocalCredential, user.id)
+        if credential is None:
+            raise HTTPException(status_code=400, detail="This account does not have a local password to change.")
+        try:
+            salt = bytes.fromhex(credential.password_salt)
+            expected_hash = bytes.fromhex(credential.password_hash)
+        except ValueError as exc:
+            raise HTTPException(status_code=500, detail="This account's saved credentials are invalid.") from exc
+        current_hash = await run_in_threadpool(_hash_password, request.current_password, salt)
+        if not hmac.compare_digest(current_hash, expected_hash):
+            raise HTTPException(status_code=400, detail="Your current password is incorrect.")
+
+        new_salt = secrets.token_bytes(16)
+        new_hash = await run_in_threadpool(_hash_password, request.new_password, new_salt)
+        credential.password_salt = new_salt.hex()
+        credential.password_hash = new_hash.hex()
+        if credentials is not None:
+            current_token_hash = hashlib.sha256(credentials.credentials.encode("utf-8")).hexdigest()
+            db.query(LocalSession).filter(
+                LocalSession.user_id == user.id,
+                LocalSession.token_hash != current_token_hash,
+            ).delete(synchronize_session=False)
+        db.commit()
+        return {"message": "Password updated successfully."}
+
+    if provider == "supabase":
+        try:
+            await _supabase_auth_request(
+                "token?grant_type=password",
+                {"email": user.email, "password": request.current_password},
+                invalid_status=401,
+            )
+        except HTTPException as exc:
+            if exc.status_code == 401:
+                raise HTTPException(status_code=400, detail="Your current password is incorrect.") from exc
+            raise
+        if credentials is None:
+            raise HTTPException(status_code=401, detail="Sign in to continue.")
+        await _update_supabase_password(credentials.credentials, request.new_password)
+        return {"message": "Password updated successfully."}
+
+    raise HTTPException(status_code=503, detail=f"Unsupported authentication provider: {provider}.")

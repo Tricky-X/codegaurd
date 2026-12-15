@@ -21,6 +21,8 @@ class UserProfile(Base):
 
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
     display_name: Mapped[str] = mapped_column(String(120), default="Developer")
+    age: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    mobile_number: Mapped[str | None] = mapped_column(String(32), nullable=True)
     avatar_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     user: Mapped[User] = relationship(back_populates="profile")
 

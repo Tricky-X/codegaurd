@@ -9,13 +9,17 @@ import {
   Terminal, Trash2, WandSparkles, X,
 } from 'lucide-react'
 
-type Tool = 'dashboard' | 'ide' | 'generate' | 'analyze' | 'debug' | 'review' | 'explain' | 'tests' | 'history' | 'settings'
+type Tool = 'dashboard' | 'ide' | 'generate' | 'analyze' | 'debug' | 'review' | 'explain' | 'tests' | 'history' | 'settings' | 'profile'
 type Language = 'python' | 'flask' | 'javascript' | 'c' | 'cpp' | 'typescript' | 'java' | 'go' | 'rust' | 'html' | 'css' | 'sql' | 'csharp' | 'php' | 'json'
 type Finding = { line?: number | null; severity: 'error' | 'warning' | 'info'; message: string; explanation: string; suggestion: string }
 type HistoryEntry = { id: number; tool: string; language: string; prompt: string; code: string; created_at: string }
 type SessionUser = { id: string; email: string }
+type ProfileData = { email: string; display_name: string; age: number | null; mobile_number: string | null }
 type Result = Record<string, unknown>
 type ExecutionLine = { kind: 'log' | 'info' | 'warn' | 'error'; text: string }
+type ProviderRate = { requests_limit?: number | null; requests_remaining?: number | null; requests_reset?: string | null; tokens_limit?: number | null; tokens_remaining?: number | null; tokens_reset?: string | null; retry_after?: string | null; observed_at?: string | null }
+type ProviderInfo = { configured: boolean; model: string; limits_url: string; rate_limits: ProviderRate | null; source: string }
+type ProviderLimits = { providers: { google: ProviderInfo; groq: ProviderInfo }; routes: Record<string, string[]> }
 
 const API = '/api/v1'
 const snippets: Record<Language, string> = {
@@ -94,6 +98,7 @@ const pages: Record<Tool, { title: string; eyebrow: string; description: string;
   tests: { title: 'Think beyond the happy path.', eyebrow: 'TEST CASE GENERATOR', description: 'Generate normal, boundary, and invalid-input tests for your code.', icon: FlaskConical },
   history: { title: 'Your recent work.', eyebrow: 'HISTORY', description: 'Pick up where you left off. Your runs are saved locally to your workspace database.', icon: History },
   settings: { title: 'Make it yours.', eyebrow: 'SETTINGS', description: 'Configure your AI provider and workspace preferences.', icon: Settings2 },
+  profile: { title: 'Your profile.', eyebrow: 'PROFILE', description: 'Manage your personal information and account password.', icon: BadgeCheck },
 }
 
 const navGroups: { label: string; items: Tool[] }[] = [
@@ -112,6 +117,8 @@ function App() {
   const [loading, setLoading] = useState(false)
   const [history, setHistory] = useState<HistoryEntry[]>([])
   const [historyError, setHistoryError] = useState('')
+  const [pendingDelete, setPendingDelete] = useState<HistoryEntry | null>(null)
+  const [deletingHistory, setDeletingHistory] = useState(false)
   const [token, setToken] = useState<string | null>(null)
   const [user, setUser] = useState<SessionUser | null>(null)
   const [authReady, setAuthReady] = useState(false)
@@ -125,10 +132,9 @@ function App() {
   const [query, setQuery] = useState('')
   const [status, setStatus] = useState<'online' | 'offline'>('offline')
   const [databaseName, setDatabaseName] = useState('Not connected')
-  const [aiConfigured, setAiConfigured] = useState(false)
-  const [aiProvider, setAiProvider] = useState('groq')
-  const [aiModel, setAiModel] = useState('llama-3.3-70b-versatile')
   const [authProvider, setAuthProvider] = useState('local')
+  const [providerLimits, setProviderLimits] = useState<ProviderLimits | null>(null)
+  const [providerLimitsError, setProviderLimitsError] = useState('')
   const executionFrameRef = useRef<HTMLIFrameElement | null>(null)
   const executionRef = useRef<{ channel: string; timeout: number; onMessage: (event: MessageEvent) => void } | null>(null)
   const runnerAbortRef = useRef<AbortController | null>(null)
@@ -153,6 +159,15 @@ function App() {
       window.removeEventListener('message', execution.onMessage)
     }
   }, [])
+
+  useEffect(() => {
+    if (!pendingDelete || deletingHistory) return
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setPendingDelete(null)
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [pendingDelete, deletingHistory])
 
   useEffect(() => {
     let activeRequest = true
@@ -188,13 +203,10 @@ function App() {
       if (!historyResponse.ok || !statusResponse.ok) throw new Error('Workspace service unavailable')
       const [historyData, statusData] = await Promise.all([
         historyResponse.json() as Promise<HistoryEntry[]>,
-        statusResponse.json() as Promise<{ database: string; database_connected: boolean; ai_configured: boolean; ai_provider: string; ai_model: string; auth_provider: string }>,
+        statusResponse.json() as Promise<{ database: string; database_connected: boolean; auth_provider: string }>,
       ])
       setHistory(historyData)
       setDatabaseName(statusData.database_connected ? statusData.database : 'Not connected')
-      setAiConfigured(statusData.ai_configured)
-      setAiProvider(statusData.ai_provider)
-      setAiModel(statusData.ai_model)
       setAuthProvider(statusData.auth_provider)
       setStatus('online')
     } catch {
@@ -202,9 +214,26 @@ function App() {
     }
   }, [token])
 
+  const loadProviderLimits = useCallback(async () => {
+    if (!token) return
+    try {
+      const response = await fetch(`${API}/provider-limits`, { headers: { Authorization: `Bearer ${token}` } })
+      const data = await response.json() as ProviderLimits | { detail?: string }
+      if (!response.ok) throw new Error('detail' in data ? data.detail ?? 'Could not load provider limits.' : 'Could not load provider limits.')
+      setProviderLimits(data as ProviderLimits)
+      setProviderLimitsError('')
+    } catch (caught) {
+      setProviderLimitsError(caught instanceof Error ? caught.message : 'Could not load provider limits.')
+    }
+  }, [token])
+
   useEffect(() => {
     if (token && (active === 'dashboard' || active === 'history')) void loadHistory()
   }, [active, loadHistory, token])
+
+  useEffect(() => {
+    if (token && active === 'settings') void loadProviderLimits()
+  }, [active, loadProviderLimits, token])
 
   async function signOut() {
     clearExecution()
@@ -222,6 +251,8 @@ function App() {
     setToken(null)
     setUser(null)
     setHistory([])
+    setProviderLimits(null)
+    setProviderLimitsError('')
     setStatus('offline')
     setAuthScreen(null)
     setAuthNotice(revocationFailed ? 'Signed out on this device. The server could not revoke the session; it will expire automatically.' : '')
@@ -257,6 +288,11 @@ function App() {
     else if (resetToPython) setCode(snippets.python)
     else if (enteringIde && code === snippets[language]) setCode(ideHelloWorld[language])
     else if (!code.trim()) setCode(snippets[language])
+  }
+
+  function openInPlayground(codeToEdit: string) {
+    changePage('ide')
+    setCode(codeToEdit)
   }
 
   function runCode() {
@@ -397,8 +433,8 @@ function App() {
   }
 
   async function deleteHistoryEntry(entry: HistoryEntry) {
-    if (!window.confirm('Delete this saved session? This cannot be undone.')) return
     setHistoryError('')
+    setDeletingHistory(true)
     try {
       const response = await fetch(`${API}/history/${entry.id}`, {
         method: 'DELETE',
@@ -411,7 +447,16 @@ function App() {
       await loadHistory()
     } catch (caught) {
       setHistoryError(caught instanceof Error ? caught.message : 'Could not delete this session.')
+    } finally {
+      setDeletingHistory(false)
     }
+  }
+
+  function confirmDeleteHistoryEntry() {
+    if (!pendingDelete || deletingHistory) return
+    const entry = pendingDelete
+    setPendingDelete(null)
+    void deleteHistoryEntry(entry)
   }
 
   async function runTool() {
@@ -447,6 +492,7 @@ function App() {
       setError(caught instanceof Error ? caught.message : 'Something went wrong. Please try again.')
     } finally {
       setLoading(false)
+      if (active !== 'analyze') void loadProviderLimits()
     }
   }
 
@@ -509,8 +555,10 @@ function App() {
             <button onClick={() => changePage('history')}>View history <ArrowUpRight size={13} /></button>
           </div>
           <div className="profile-row">
-            <div className="profile-avatar">{user.email.slice(0, 2).toUpperCase()}</div>
-            <div className="profile-copy"><strong>{user.email.split('@')[0]}</strong><small>{user.email}</small></div>
+            <button className="profile-open" onClick={() => changePage('profile')} aria-label="Open profile">
+              <div className="profile-avatar">{user.email.slice(0, 2).toUpperCase()}</div>
+              <div className="profile-copy"><strong>{user.email.split('@')[0]}</strong><small>{user.email}</small></div>
+            </button>
             <button className="profile-logout" aria-label="Sign out" title="Sign out" onClick={() => void signOut()}><LogOut size={15} className="muted" /></button>
           </div>
         </div>
@@ -523,7 +571,7 @@ function App() {
           <div className="topbar-actions">
             <div className={`connection-pill ${status === 'online' ? 'connected' : ''}`}><span />{status === 'online' ? 'API connected' : 'API offline'}</div>
             <button className="icon-btn help-btn" aria-label="Help"><CircleHelp size={18} /></button>
-            <div className="topbar-avatar">{user.email.slice(0, 2).toUpperCase()}</div>
+            <button className="topbar-avatar" aria-label="Open profile" title="Open profile" onClick={() => changePage('profile')}>{user.email.slice(0, 2).toUpperCase()}</button>
           </div>
         </header>
 
@@ -550,13 +598,14 @@ function App() {
                 <div className="history-text"><strong>{entry.prompt || `${entry.tool} · ${entry.language}`}</strong><span>{entry.language.toUpperCase()} <i /> {entry.tool} <i /> {new Date(entry.created_at).toLocaleString()}</span></div>
                 <ArrowUpRight size={16} className="muted" />
               </button>
-              <button className="history-delete" aria-label={`Delete ${entry.prompt || `${entry.tool} session`}`} title="Delete session" onClick={() => void deleteHistoryEntry(entry)}><Trash2 size={15} /></button>
+              <button className="history-delete" aria-label={`Delete ${entry.prompt || `${entry.tool} session`}`} title="Delete session" disabled={deletingHistory} onClick={() => setPendingDelete(entry)}><Trash2 size={15} /></button>
             </div>)}</div> : <EmptyState icon={History} title="Nothing here yet" detail="Your completed sessions will show up here." />}
           </section>}
 
-          {active === 'settings' && <SettingsPage status={status} databaseName={databaseName} aiConfigured={aiConfigured} aiProvider={aiProvider} aiModel={aiModel} authProvider={authProvider} />}
+          {active === 'settings' && <SettingsPage status={status} databaseName={databaseName} authProvider={authProvider} providerLimits={providerLimits} providerLimitsError={providerLimitsError} onRefreshProviderLimits={() => void loadProviderLimits()} />}
+          {active === 'profile' && <ProfilePage token={token} user={user} />}
 
-          {active !== 'dashboard' && active !== 'history' && active !== 'settings' && <section className={`workspace-grid ${active === 'ide' ? 'ide-workspace-grid' : ''}`}>
+          {active !== 'dashboard' && active !== 'history' && active !== 'settings' && active !== 'profile' && <section className={`workspace-grid ${active === 'ide' ? 'ide-workspace-grid' : ''}`}>
             <div className="editor-column">
               <div className={`panel editor-panel ${consoleOpen ? 'console-open' : ''}`}>
                 <div className="panel-topline">
@@ -629,10 +678,21 @@ function App() {
                 <div className="privacy-note"><LockKeyhole size={13} /> Code is sent only to your configured API</div>
               </div>}
               {loading && <div className="panel loading-card"><div className="loading-pulse"><Sparkles size={18} /></div><strong>Working through your code</strong><span>This usually takes a few seconds</span><div className="loading-line"><span /></div></div>}
-              {result && <ResultPanel result={result} tool={active} findings={findings} resultCode={resultCode} onCopy={copyText} copied={copied} />}
+              {result && <ResultPanel result={result} tool={active} findings={findings} resultCode={resultCode} onCopy={copyText} onOpenInPlayground={openInPlayground} copied={copied} />}
               <div className="disclaimer"><Shield size={14} /><span>AI suggestions can miss issues. Always review changes and run your own tests.</span></div>
             </div>}
           </section>}
+          {pendingDelete && <div className="dialog-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !deletingHistory) setPendingDelete(null) }}>
+            <section className="delete-session-dialog" role="alertdialog" aria-modal="true" aria-labelledby="delete-session-title" aria-describedby="delete-session-description">
+              <div className="delete-dialog-icon"><Trash2 size={18} /></div>
+              <h2 id="delete-session-title">Delete saved session?</h2>
+              <p id="delete-session-description">This session will be permanently removed from your history. This action cannot be undone.</p>
+              <div className="delete-dialog-actions">
+                <button className="delete-dialog-cancel" autoFocus disabled={deletingHistory} onClick={() => setPendingDelete(null)}>Cancel</button>
+                <button className="delete-dialog-confirm" disabled={deletingHistory} onClick={confirmDeleteHistoryEntry}>{deletingHistory ? 'Deleting…' : 'Delete session'}</button>
+              </div>
+            </section>
+          </div>}
           <footer className="page-footer"><span>© 2026 CodeGuard AI</span><span><span className="footer-status" /> All systems operational</span><span>Built for thoughtful developers</span></footer>
         </div>
       </main>
@@ -795,7 +855,7 @@ function Metric({ icon: Icon, label, value, detail, color }: { icon: typeof Code
   return <div className="metric-card"><div className={`metric-icon ${color}`}><Icon size={16} /></div><span className="metric-label">{label}</span><strong>{value}</strong><small>{detail}</small></div>
 }
 
-function ResultPanel({ result, tool, findings, resultCode, onCopy, copied }: { result: Result; tool: Tool; findings: Finding[]; resultCode: string | null; onCopy: (value: string) => void; copied: boolean }) {
+function ResultPanel({ result, tool, findings, resultCode, onCopy, onOpenInPlayground, copied }: { result: Result; tool: Tool; findings: Finding[]; resultCode: string | null; onCopy: (value: string) => void; onOpenInPlayground: (code: string) => void; copied: boolean }) {
   const summary = typeof result.summary === 'string' ? result.summary : typeof result.explanation === 'string' ? result.explanation : typeof result.overview === 'string' ? result.overview : ''
   return <div className="result-content">
     {tool === 'analyze' && <>
@@ -815,7 +875,7 @@ function ResultPanel({ result, tool, findings, resultCode, onCopy, copied }: { r
     {tool === 'generate' && <>
       <div className="result-summary"><div className="success-icon"><Sparkles size={15} /></div><div><strong>Your code is ready</strong><span>{String(result.explanation ?? '')}</span></div></div>
     </>}
-    {(tool === 'generate' || tool === 'debug' || tool === 'tests') && resultCode && <div className="output-code"><div className="output-code-head"><span><FileCode2 size={14} /> Generated code</span><button onClick={() => onCopy(resultCode)}>{copied ? <Check size={13} /> : <Copy size={13} />}{copied ? 'Copied' : 'Copy'}</button></div><pre><code>{resultCode}</code></pre></div>}
+    {(tool === 'generate' || tool === 'debug') && resultCode && <div className="output-code"><div className="output-code-head"><span><FileCode2 size={14} /> Generated code</span><div className="output-code-actions"><button className="output-code-open" onClick={() => onOpenInPlayground(resultCode)}><Code2 size={13} /> Open in playground</button><button onClick={() => onCopy(resultCode)}>{copied ? <Check size={13} /> : <Copy size={13} />}{copied ? 'Copied' : 'Copy'}</button></div></div><pre><code>{resultCode}</code></pre></div>}
     {tool === 'explain' && <>
       <div className="explain-overview"><div className="tool-icon small cyan"><Lightbulb size={15} /></div><div><strong>In a nutshell</strong><span>{String(result.overview ?? '')}</span></div></div>
       {Array.isArray(result.line_explanations) && <div className="line-explanations">{(result.line_explanations as { line: number; code: string; explanation: string }[]).map((item, index) => <div className="explain-line" key={`${item.line}-${index}`}><span className="line-number">{item.line}</span><div><code>{item.code}</code><p>{item.explanation}</p></div></div>)}</div>}
@@ -823,7 +883,7 @@ function ResultPanel({ result, tool, findings, resultCode, onCopy, copied }: { r
     {tool === 'tests' && <>
       <div className="result-summary"><div className="success-icon"><FlaskConical size={15} /></div><div><strong>{Array.isArray(result.cases) ? result.cases.length : 0} suggested test cases</strong><span>Review expected outputs and adapt them to your environment.</span></div></div>
       {Array.isArray(result.cases) && <div className="test-cases">{(result.cases as { name: string; category: string; input: string; expected_output: string; explanation: string }[]).map((test) => <div className="test-card" key={test.name}><div><strong>{test.name}</strong><span className={`category-tag ${test.category}`}>{test.category}</span></div><p>{test.explanation}</p><code>input: {test.input}</code><code>expected: {test.expected_output}</code></div>)}</div>}
-      {resultCode && <div className="output-code"><div className="output-code-head"><span><FileCode2 size={14} /> Test code · {String(result.framework ?? 'default')}</span><button onClick={() => onCopy(resultCode)}>{copied ? <Check size={13} /> : <Copy size={13} />}{copied ? 'Copied' : 'Copy'}</button></div><pre><code>{resultCode}</code></pre></div>}
+      {resultCode && <div className="output-code"><div className="output-code-head"><span><FileCode2 size={14} /> Test code · {String(result.framework ?? 'default')}</span><div className="output-code-actions"><button className="output-code-open" onClick={() => onOpenInPlayground(resultCode)}><Code2 size={13} /> Open in playground</button><button onClick={() => onCopy(resultCode)}>{copied ? <Check size={13} /> : <Copy size={13} />}{copied ? 'Copied' : 'Copy'}</button></div></div><pre><code>{resultCode}</code></pre></div>}
     </>}
     {!['analyze', 'review', 'debug', 'generate', 'explain', 'tests'].includes(tool) && <p>{summary}</p>}
   </div>
@@ -838,14 +898,179 @@ function EmptyState({ icon: Icon, title, detail }: { icon: typeof Code2; title: 
   return <div className="empty-state"><div><Icon size={22} /></div><strong>{title}</strong><span>{detail}</span></div>
 }
 
-function SettingsPage({ status, databaseName, aiConfigured, aiProvider, aiModel, authProvider }: { status: 'online' | 'offline'; databaseName: string; aiConfigured: boolean; aiProvider: string; aiModel: string; authProvider: string }) {
-  const providerName = aiProvider === 'google' ? 'Google Gemini' : aiProvider === 'groq' ? 'Groq' : 'OpenAI-compatible'
-  const providerKey = aiProvider === 'google' ? 'GOOGLE_API_KEY' : aiProvider === 'groq' ? 'GROQ_API_KEY' : 'AI_API_KEY'
+function ProfilePage({ token, user }: { token: string; user: SessionUser }) {
+  const [displayName, setDisplayName] = useState(user.email.split('@')[0])
+  const [age, setAge] = useState('')
+  const [mobileNumber, setMobileNumber] = useState('')
+  const [profileLoading, setProfileLoading] = useState(true)
+  const [profileSaving, setProfileSaving] = useState(false)
+  const [profileError, setProfileError] = useState('')
+  const [profileNotice, setProfileNotice] = useState('')
+  const [currentPassword, setCurrentPassword] = useState('')
+  const [newPassword, setNewPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
+  const [passwordSaving, setPasswordSaving] = useState(false)
+  const [passwordError, setPasswordError] = useState('')
+  const [passwordNotice, setPasswordNotice] = useState('')
+
+  useEffect(() => {
+    let activeRequest = true
+    void fetch(`${API}/auth/profile`, { headers: { Authorization: `Bearer ${token}` } })
+      .then(async (response) => {
+        const data = await response.json() as ProfileData | { detail?: string }
+        if (!response.ok) throw new Error('detail' in data ? data.detail ?? 'Could not load your profile.' : 'Could not load your profile.')
+        return data as ProfileData
+      })
+      .then((data) => {
+        if (!activeRequest) return
+        setDisplayName(data.display_name)
+        setAge(data.age === null ? '' : String(data.age))
+        setMobileNumber(data.mobile_number ?? '')
+      })
+      .catch((caught: unknown) => {
+        if (activeRequest) setProfileError(caught instanceof Error ? caught.message : 'Could not load your profile.')
+      })
+      .finally(() => {
+        if (activeRequest) setProfileLoading(false)
+      })
+    return () => { activeRequest = false }
+  }, [token])
+
+  async function saveProfile(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setProfileError('')
+    setProfileNotice('')
+    const ageValue = age.trim() ? Number(age) : null
+    if (ageValue !== null && (!Number.isInteger(ageValue) || ageValue < 1 || ageValue > 120)) {
+      setProfileError('Enter an age between 1 and 120, or leave it blank.')
+      return
+    }
+    setProfileSaving(true)
+    try {
+      const response = await fetch(`${API}/auth/profile`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          display_name: displayName.trim(),
+          age: ageValue,
+          mobile_number: mobileNumber.trim() || null,
+        }),
+      })
+      const data = await response.json() as ProfileData | { detail?: string }
+      if (!response.ok) throw new Error('detail' in data ? data.detail ?? 'Could not save your profile.' : 'Could not save your profile.')
+      const saved = data as ProfileData
+      setDisplayName(saved.display_name)
+      setAge(saved.age === null ? '' : String(saved.age))
+      setMobileNumber(saved.mobile_number ?? '')
+      setProfileNotice('Your profile has been updated.')
+    } catch (caught) {
+      setProfileError(caught instanceof Error ? caught.message : 'Could not save your profile.')
+    } finally {
+      setProfileSaving(false)
+    }
+  }
+
+  async function changePassword(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setPasswordError('')
+    setPasswordNotice('')
+    if (newPassword !== confirmPassword) {
+      setPasswordError('The new passwords do not match.')
+      return
+    }
+    if (newPassword === currentPassword) {
+      setPasswordError('Choose a new password different from your current one.')
+      return
+    }
+    setPasswordSaving(true)
+    try {
+      const response = await fetch(`${API}/auth/change-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
+      })
+      const data = await response.json() as { detail?: string; message?: string }
+      if (!response.ok) throw new Error(data.detail ?? 'Could not change your password.')
+      setCurrentPassword('')
+      setNewPassword('')
+      setConfirmPassword('')
+      setPasswordNotice(data.message ?? 'Your password has been updated.')
+    } catch (caught) {
+      setPasswordError(caught instanceof Error ? caught.message : 'Could not change your password.')
+    } finally {
+      setPasswordSaving(false)
+    }
+  }
+
+  return <div className="profile-layout">
+    <section className="panel settings-card profile-card">
+      <div className="settings-section-head"><div className="tool-icon blue"><BadgeCheck size={17} /></div><div><h2>Personal information</h2><p>Update the details associated with your account.</p></div></div>
+      {profileLoading ? <div className="api-usage-loading"><LoaderCircle size={14} className="spin" /> Loading profile…</div> : <>
+        {profileError && <div className="error-banner" role="alert"><ShieldAlert size={15} /><div><strong>Profile update failed</strong><span>{profileError}</span></div></div>}
+        {profileNotice && <div className="profile-notice" role="status"><Check size={14} />{profileNotice}</div>}
+        <form className="profile-form" onSubmit={(event) => void saveProfile(event)}>
+          <div className="profile-form-grid">
+            <label className="profile-field profile-field-full">Account email
+              <input value={user.email} readOnly aria-readonly="true" />
+            </label>
+            <label className="profile-field">Full name
+              <input value={displayName} onChange={(event) => setDisplayName(event.target.value)} maxLength={120} autoComplete="name" required />
+            </label>
+            <label className="profile-field">Age
+              <input type="number" value={age} onChange={(event) => setAge(event.target.value)} min={1} max={120} inputMode="numeric" placeholder="Optional" />
+            </label>
+            <label className="profile-field profile-field-full">Mobile number
+              <input type="tel" value={mobileNumber} onChange={(event) => setMobileNumber(event.target.value)} maxLength={32} autoComplete="tel" placeholder="Include country code if needed" />
+            </label>
+          </div>
+          <button className="button button-primary profile-submit" type="submit" disabled={profileSaving || profileLoading}>
+            {profileSaving ? <LoaderCircle size={14} className="spin" /> : <Check size={14} />}
+            {profileSaving ? 'Saving…' : 'Save profile'}
+          </button>
+        </form>
+      </>}
+    </section>
+
+    <section className="panel settings-card profile-card">
+      <div className="settings-section-head"><div className="tool-icon violet"><LockKeyhole size={17} /></div><div><h2>Change password</h2><p>Confirm your current password before choosing a new one.</p></div></div>
+      {passwordError && <div className="error-banner" role="alert"><ShieldAlert size={15} /><div><strong>Password was not changed</strong><span>{passwordError}</span></div></div>}
+      {passwordNotice && <div className="profile-notice" role="status"><Check size={14} />{passwordNotice}</div>}
+      <form className="profile-form" onSubmit={(event) => void changePassword(event)}>
+        <div className="profile-form-grid">
+          <label className="profile-field profile-field-full">Current password
+            <input type="password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} autoComplete="current-password" required />
+          </label>
+          <label className="profile-field">New password
+            <input type="password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} minLength={8} maxLength={128} autoComplete="new-password" required />
+          </label>
+          <label className="profile-field">Confirm new password
+            <input type="password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} minLength={8} maxLength={128} autoComplete="new-password" required />
+          </label>
+        </div>
+        <p className="profile-password-hint">Use at least 8 characters. Your current session stays signed in after changing your password.</p>
+        <button className="button button-primary profile-submit" type="submit" disabled={passwordSaving}>
+          {passwordSaving ? <LoaderCircle size={14} className="spin" /> : <LockKeyhole size={14} />}
+          {passwordSaving ? 'Updating…' : 'Update password'}
+        </button>
+      </form>
+    </section>
+  </div>
+}
+
+function SettingsPage({ status, databaseName, authProvider, providerLimits, providerLimitsError, onRefreshProviderLimits }: { status: 'online' | 'offline'; databaseName: string; authProvider: string; providerLimits: ProviderLimits | null; providerLimitsError: string; onRefreshProviderLimits: () => void }) {
   return <div className="settings-layout">
-    <section className="panel settings-card"><div className="settings-section-head"><div className="tool-icon blue"><Settings2 size={17} /></div><div><h2>AI provider</h2><p>Credentials stay on your server and are never sent to the browser.</p></div></div>
-      <div className="provider-row"><div className="provider-logo"><Sparkles size={18} /></div><div><strong>{providerName}</strong><span>Google Gemini, Groq, or any OpenAI-compatible endpoint</span></div><span className={`connection-pill ${aiConfigured ? 'connected' : ''}`}><span />{aiConfigured ? 'Configured' : 'Key missing'}</span></div>
-      <div className="config-callout"><LockKeyhole size={16} /><div><strong>Choose your provider on the server</strong><p>Set <code>AI_PROVIDER=google</code> with <code>GOOGLE_API_KEY</code>, or <code>AI_PROVIDER=groq</code> with <code>GROQ_API_KEY</code> in <code>backend/.env</code>, then restart the API. For other compatible providers use <code>AI_API_KEY</code> and <code>AI_BASE_URL</code>. Keys are never stored in browser settings.</p></div></div>
-      <div className="settings-info"><span>Provider</span><strong>{providerName}</strong><span>Active model</span><strong>{aiModel}</strong><span>Required key</span><strong>{providerKey}</strong><span>API status</span><strong>{status === 'online' ? 'Backend connected' : 'Backend unavailable'}</strong><span>Secret handling</span><strong>Server-side environment only</strong></div>
+    <section className="panel settings-card"><div className="settings-section-head"><div className="tool-icon violet"><Activity size={17} /></div><div><h2>Provider rate limits</h2><p>Limits are set by Google and Groq, not by CodeGuard AI.</p></div><button className="text-button provider-refresh" onClick={onRefreshProviderLimits}>Refresh</button></div>
+      {providerLimits ? <div className="provider-limit-grid">
+        <ProviderLimitCard name="Google Gemini" info={providerLimits.providers.google} tasks="Code generation, debugging, reviews, and tests" />
+        <ProviderLimitCard name="Groq" info={providerLimits.providers.groq} tasks="Code explanations" />
+      </div> : providerLimitsError ? <div className="error-banner" role="alert"><ShieldAlert size={15} /><div><strong>Couldn’t load provider limits</strong><span>{providerLimitsError}</span></div></div> : <div className="api-usage-loading"><LoaderCircle size={14} className="spin" /> Loading provider limits…</div>}
+      <p className="api-usage-note">Provider limits vary by account, project, model, and time window. Google does not include your project’s RPM/TPM/RPD limit values in normal API responses; use its live limits page. Groq limits below are read from the latest API response headers.</p>
+    </section>
+    <section className="panel settings-card"><div className="settings-section-head"><div className="tool-icon blue"><Settings2 size={17} /></div><div><h2>Task-based AI routing</h2><p>Provider API keys remain on the backend.</p></div></div>
+      <div className="provider-row"><div className="provider-logo"><Sparkles size={18} /></div><div><strong>Groq · {providerLimits?.providers.groq.model ?? 'model configured in backend'}</strong><span>Used for lighter code-explanation requests.</span></div><span className={`connection-pill ${providerLimits?.providers.groq.configured ? 'connected' : ''}`}><span />{providerLimits?.providers.groq.configured ? 'Configured' : 'Key missing'}</span></div>
+      <div className="provider-row"><div className="provider-logo google-provider-logo"><Sparkles size={18} /></div><div><strong>Google Gemini · {providerLimits?.providers.google.model ?? 'model configured in backend'}</strong><span>Used for code generation, debugging, reviews, and tests.</span></div><span className={`connection-pill ${providerLimits?.providers.google.configured ? 'connected' : ''}`}><span />{providerLimits?.providers.google.configured ? 'Configured' : 'Key missing'}</span></div>
+      <div className="config-callout"><LockKeyhole size={16} /><div><strong>Configure keys and optional models on the server</strong><p>Set <code>GROQ_API_KEY</code> and <code>GOOGLE_API_KEY</code> in <code>backend/.env</code>. Optional model overrides are <code>GROQ_AI_MODEL</code> and <code>GOOGLE_AI_MODEL</code>. Restart the API after changing settings.</p></div></div>
+      <div className="settings-info"><span>API status</span><strong>{status === 'online' ? 'Backend connected' : 'Backend unavailable'}</strong><span>Secret handling</span><strong>Server-side environment only</strong></div>
     </section>
     <section className="panel settings-card"><div className="settings-section-head"><div className="tool-icon blue"><Activity size={17} /></div><div><h2>Database connection</h2><p>History and analysis records are stored in your configured database.</p></div></div>
       <div className="provider-row"><div className="provider-logo"><Shield size={18} /></div><div><strong>{databaseName}</strong><span>Server-side SQLAlchemy connection</span></div><span className={`connection-pill ${status === 'online' ? 'connected' : ''}`}><span />{status === 'online' ? 'Connected' : 'Unavailable'}</span></div>
@@ -858,6 +1083,34 @@ function SettingsPage({ status, databaseName, aiConfigured, aiProvider, aiModel,
       <div className="preference-row"><div><strong>Static analysis</strong><span>Error detector runs basic checks locally on your API without calling an AI model.</span></div><BadgeCheck size={17} className="preference-check" /></div>
     </section>
     <div className="settings-footnote"><CircleHelp size={14} /> Local sign-in is intended for development. Use HTTPS and a production-grade identity provider before public deployment.</div>
+  </div>
+}
+
+function ProviderLimitCard({ name, info, tasks }: { name: string; info: ProviderInfo; tasks: string }) {
+  const rate = info.rate_limits
+  const requestsMeterAvailable = rate?.requests_limit != null && rate.requests_remaining != null
+  const tokensMeterAvailable = rate?.tokens_limit != null && rate.tokens_remaining != null
+  return <article className="provider-limit-card">
+    <div className="provider-limit-title"><strong>{name}</strong><span className={`connection-pill ${info.configured ? 'connected' : ''}`}><span />{info.configured ? 'Key configured' : 'Key missing'}</span></div>
+    <div className="provider-limit-model">{info.model}</div>
+    <p>{tasks}</p>
+    {!info.configured ? <div className="provider-limit-empty">Add the provider key in <code>backend/.env</code>.</div> : <>
+      {requestsMeterAvailable && rate && <ProviderRateMeter label="Requests per day" remaining={rate.requests_remaining!} limit={rate.requests_limit!} reset={rate.requests_reset} />}
+      {tokensMeterAvailable && rate && <ProviderRateMeter label="Tokens per minute" remaining={rate.tokens_remaining!} limit={rate.tokens_limit!} reset={rate.tokens_reset} />}
+      {!requestsMeterAvailable && !tokensMeterAvailable && <div className="provider-limit-empty">{name === 'Google Gemini' ? 'Google does not return your project’s quota numbers with API responses.' : 'Make an explanation request to read live Groq rate-limit headers.'}</div>}
+      {rate?.observed_at && <small className="provider-limit-observed">Last observed {new Date(rate.observed_at).toLocaleString()}</small>}
+    </>}
+    <a className="provider-limits-link" href={info.limits_url} target="_blank" rel="noreferrer">View live {name} limits <ArrowUpRight size={13} /></a>
+  </article>
+}
+
+function ProviderRateMeter({ label, remaining, limit, reset }: { label: string; remaining: number; limit: number; reset?: string | null }) {
+  const used = Math.max(0, limit - remaining)
+  const percent = limit > 0 ? Math.min(100, used / limit * 100) : 0
+  return <div className="provider-rate-meter">
+    <div><span>{label}</span><strong>{remaining.toLocaleString()} / {limit.toLocaleString()} remaining</strong></div>
+    <div className="api-usage-track" role="progressbar" aria-label={`${label} consumed`} aria-valuemin={0} aria-valuemax={limit} aria-valuenow={used}><span style={{ width: `${percent}%` }} /></div>
+    {reset && <small>Resets in {reset}</small>}
   </div>
 }
 

@@ -25,6 +25,40 @@ class AuthUser(BaseModel):
     email: str
 
 
+class ProfileResponse(BaseModel):
+    email: str
+    display_name: str
+    age: int | None
+    mobile_number: str | None
+
+
+class ProfileUpdate(BaseModel):
+    display_name: str = Field(min_length=1, max_length=120)
+    age: int | None = Field(default=None, ge=1, le=120)
+    mobile_number: str | None = Field(default=None, max_length=32)
+
+    @field_validator("display_name")
+    @classmethod
+    def normalize_display_name(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("Enter your name.")
+        return normalized
+
+    @field_validator("mobile_number")
+    @classmethod
+    def normalize_mobile_number(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = value.strip()
+        return normalized or None
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=8, max_length=128)
+
+
 class AuthResponse(BaseModel):
     access_token: str | None = None
     token_type: str = "bearer"

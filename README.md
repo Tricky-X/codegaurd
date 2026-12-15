@@ -26,7 +26,9 @@ Requirements: Node.js, Python 3.10+, and optionally Docker for PostgreSQL.
 
    - Create a local account from the login page; signup signs you in immediately. Password hashes and expiring sessions are stored in SQLite. No Supabase Auth credentials are needed.
    - To switch to Supabase Auth, set `AUTH_PROVIDER=supabase` and configure `SUPABASE_URL` and `SUPABASE_ANON_KEY`. To use Supabase for database storage, set `SUPABASE_DB_URL` to its PostgreSQL connection string.
-   - Choose `AI_PROVIDER=google` and set `GOOGLE_API_KEY`, or choose `AI_PROVIDER=groq` and set `GROQ_API_KEY`. Gemini uses Google's native generate-content API; Groq uses its OpenAI-compatible endpoint. `AI_MODEL` and (if needed) `AI_BASE_URL` can override defaults. For another compatible service, use `AI_PROVIDER=openai_compatible` with `AI_API_KEY` and `AI_BASE_URL`. Keep provider keys in `backend/.env`. Without an AI provider key, AI tools show an explicit setup message while local sign-in and static analysis continue to work.
+   - Add `GROQ_API_KEY` and `GOOGLE_API_KEY` in `backend/.env`. Small code explanations route to Groq; code generation, debugging, reviews, and test generation route to Google Gemini. Optional model overrides are `GROQ_AI_MODEL` and `GOOGLE_AI_MODEL`. Provider credentials remain on the backend. If the key for a routed provider is missing, the tool shows which key to configure.
+   - Provider rate limits are controlled by Google/Groq and vary by project, organization, tier, model, and time window. CodeGuard does not add a separate per-user request quota. Groq's latest request/token limits are read from response headers. Google Gemini does not return the project's full RPM/TPM/RPD limits in normal API responses; view the live project limits at https://aistudio.google.com/rate-limit?timeRange=last-28-days. Groq's limits page is https://console.groq.com/settings/limits.
+   - `AI_PROVIDER`, `AI_MODEL`, and `AI_BASE_URL` remain available for the optional OpenAI-compatible single-provider setup. Keep provider keys in `backend/.env`.
    - Never put real API keys in `.env.example`.
    - To enable IDE execution for Python, C/C++, TypeScript, Java, Go, Rust, C#, and PHP, run a self-hosted Piston service locally and set `CODE_RUNNER_URL=http://127.0.0.1:2000` in `backend/.env`. The backend rejects public runner URLs; code is sent only to the configured local/private runner. JavaScript runs in an isolated browser worker, while JSON is validated in the browser. HTML, CSS, and SQL currently have editor support but need a preview/database runtime to execute. The Python (Flask) template requires Flask to be installed in the selected Piston runtime.
 
@@ -46,7 +48,9 @@ Open the Vite URL (usually `http://localhost:5173`). FastAPI's interactive API d
 
 The API creates the `users`, `user_profiles`, `local_credentials`, `local_sessions`, `code_history`, `analysis_history`, and `usage_tracking` tables on startup. Code history is scoped to the signed-in user. Local session tokens are random, stored as hashes, and expire after seven days. Keep database and provider secrets on the backend; do not put them in frontend variables.
 
-The schema also includes `subscription_plans` and `user_subscriptions`. New accounts start on the Free plan (20 AI requests per month); Premium is seeded with a 1,000 request monthly limit as a subscription-ready placeholder. Static code analysis does not use the AI quota. `GET /api/v1/billing/usage` reports the signed-in user's current plan and remaining AI requests. This limit is enforced by the API; payment processing is not connected.
+The schema includes `subscription_plans` and `user_subscriptions` as subscription-ready placeholders. API request limits come from the configured Google/Groq provider accounts; CodeGuard does not impose a separate daily/monthly quota. `GET /api/v1/provider-limits` returns the latest observed provider response headers and links to the providers' live limits pages.
+
+The Error Finder uses Python's AST parser for Python and Node.js syntax checking for JavaScript when Node.js is installed. C and C++ checks are lightweight static checks, not compiler diagnostics; no static checker guarantees finding every bug.
 
 The signed-in workspace includes a Code Playground with Monaco syntax support for Python, Flask templates, JavaScript, TypeScript, C, C++, Java, Go, Rust, C#, PHP, HTML, CSS, SQL, and JSON. JavaScript runs in a temporary sandboxed browser worker with a three-second timeout; JSON can be validated locally. Compiled/interpreted languages run only when the optional self-hosted Piston service is configured. HTML, CSS, and SQL are editor-only until a preview or database runtime is added.
 
@@ -62,7 +66,8 @@ The signed-in workspace includes a Code Playground with Monaco syntax support fo
 - `GET /api/v1/history`
 - `DELETE /api/v1/history/{id}` (only deletes the signed-in user's session)
 - `GET /api/v1/status` (reports database connectivity and whether an AI key is configured)
-- `GET /api/v1/billing/usage` (signed-in user's plan and monthly AI usage)
+- `GET /api/v1/provider-limits` (authenticated; reports observed provider limit headers and links to live provider quotas)
+- `GET /api/v1/billing/usage` (compatibility alias for provider limit information)
 - `POST /api/v1/auth/login`
 - `POST /api/v1/auth/signup`
 - `POST /api/v1/auth/logout`

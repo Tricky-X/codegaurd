@@ -1,16 +1,15 @@
-from datetime import datetime, timezone
 from ipaddress import ip_address
 from urllib.parse import urlsplit
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import func, text
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.auth import get_current_user
 from app.db import get_db
-from app.models import AnalysisHistory, CodeHistory, SubscriptionPlan, User, UserSubscription, UsageTracking
+from app.models import AnalysisHistory, CodeHistory, User, UsageTracking
 from app.schemas import (
     AnalysisResponse,
     CodeRequest,
@@ -26,7 +25,7 @@ from app.schemas import (
     TestRequest,
     TestsResponse,
 )
-from app.services.ai import ask_for_schema
+from app.services.ai import ask_for_schema, get_provider_limits
 from app.services.static_analysis import analyze_code
 
 router = APIRouter(prefix="/api/v1")
@@ -67,7 +66,7 @@ def _local_runner_url() -> str:
 
 
 @router.get("/status")
-def service_status(db: Session = Depends(get_db)) -> dict[str, str | bool]:
+def service_status(db: Session = Depends(get_db)) -> dict[str, object]:
     db.execute(text("SELECT 1"))
     settings = get_settings()
     dialect = db.get_bind().dialect.name
@@ -75,11 +74,24 @@ def service_status(db: Session = Depends(get_db)) -> dict[str, str | bool]:
     return {
         "database": database,
         "database_connected": True,
-        "ai_configured": bool(settings.provider_api_key),
-        "ai_provider": settings.ai_provider,
-        "ai_model": settings.provider_model,
+        "ai_configured": bool(settings.google_api_key or settings.groq_api_key or settings.provider_api_key),
+        "ai_provider": "task-based",
+        "ai_model": "Groq for explanations; Google Gemini for generation, debugging, reviews, and tests",
+        "google_configured": bool(settings.api_key_for("google")),
+        "google_model": settings.model_for("google"),
+        "groq_configured": bool(settings.api_key_for("groq")),
+        "groq_model": settings.model_for("groq"),
+        "provider_routes": {
+            "groq": ["explain"],
+            "google": ["generate", "debug", "review", "tests"],
+        },
         "auth_provider": settings.auth_provider,
     }
+
+
+@router.get("/provider-limits")
+def provider_limits(user: User = Depends(get_current_user)) -> dict[str, object]:
+    return get_provider_limits()
 
 
 @router.post("/execute", response_model=ExecutionResponse)
@@ -149,62 +161,19 @@ def save_run(db: Session, user: User, tool: str, language: str, code: str, summa
     db.commit()
 
 
-def _active_plan(db: Session, user: User) -> SubscriptionPlan:
-    subscription = (
-        db.query(UserSubscription, SubscriptionPlan)
-        .join(SubscriptionPlan, SubscriptionPlan.id == UserSubscription.plan_id)
-        .filter(
-            UserSubscription.user_id == user.id,
-            UserSubscription.status.in_(["active", "trialing"]),
-            SubscriptionPlan.active.is_(True),
-        )
-        .order_by(UserSubscription.created_at.desc())
-        .first()
-    )
-    if subscription:
-        return subscription[1]
-    plan = db.query(SubscriptionPlan).filter_by(code="free", active=True).first()
-    if plan is None:
-        raise HTTPException(status_code=503, detail="Subscription plans are not initialized.")
-    return plan
-
-
-def _ai_usage(db: Session, user: User) -> int:
-    period_start = datetime.now(timezone.utc).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    return int(db.query(func.count(UsageTracking.id)).filter(
-        UsageTracking.user_id == user.id,
-        UsageTracking.created_at >= period_start,
-        UsageTracking.tool != "analyze",
-    ).scalar() or 0)
-
-
-def _require_ai_quota(db: Session, user: User) -> None:
-    plan = _active_plan(db, user)
-    if _ai_usage(db, user) >= plan.monthly_ai_limit:
-        raise HTTPException(status_code=429, detail=f"Monthly AI request limit reached for the {plan.name} plan ({plan.monthly_ai_limit}).")
-
-
 @router.get("/billing/usage")
-def billing_usage(db: Session = Depends(get_db), user: User = Depends(get_current_user)) -> dict[str, int | str]:
-    plan = _active_plan(db, user)
-    used = _ai_usage(db, user)
-    return {
-        "plan": plan.code,
-        "plan_name": plan.name,
-        "used": used,
-        "monthly_limit": plan.monthly_ai_limit,
-        "remaining": max(0, plan.monthly_ai_limit - used),
-    }
+def billing_usage(user: User = Depends(get_current_user)) -> dict[str, object]:
+    return get_provider_limits()
 
 
 @router.post("/generate", response_model=GenerationResponse)
 async def generate(request: GenerateRequest, db: Session = Depends(get_db), user: User = Depends(get_current_user)) -> GenerationResponse:
-    _require_ai_quota(db, user)
     result = await ask_for_schema(
         "You are a careful programming assistant. Return valid JSON with keys code and explanation. "
         "Do not claim code is tested unless it was actually run.",
         f"Language: {request.language}\nTask: {request.prompt}",
         GenerationResponse,
+        provider="google",
     )
     save_run(db, user, "generate", request.language, result.code, result.explanation, request.prompt)
     return result
@@ -220,12 +189,12 @@ def analyze(request: CodeRequest, db: Session = Depends(get_db), user: User = De
 
 @router.post("/debug", response_model=DebugResponse)
 async def debug(request: CodeRequest, db: Session = Depends(get_db), user: User = Depends(get_current_user)) -> DebugResponse:
-    _require_ai_quota(db, user)
     result = await ask_for_schema(
         "You debug code carefully. Return valid JSON with keys corrected_code (string), corrections (array of strings), "
         "and explanation (string). Preserve intended behavior and state assumptions.",
         f"Language: {request.language}\nCode:\n{request.code}",
         DebugResponse,
+        provider="google",
     )
     save_run(db, user, "debug", request.language, result.corrected_code, result.explanation)
     return result
@@ -233,13 +202,13 @@ async def debug(request: CodeRequest, db: Session = Depends(get_db), user: User 
 
 @router.post("/review", response_model=ReviewResponse)
 async def review(request: CodeRequest, db: Session = Depends(get_db), user: User = Depends(get_current_user)) -> ReviewResponse:
-    _require_ai_quota(db, user)
     result = await ask_for_schema(
         "Review code for correctness risks, readability, security, performance, and maintainability. "
         "Do not claim certainty. Return valid JSON with keys score (0-100), summary, strengths (string array), "
         "and findings (array; each has optional line, severity error|warning|info, message, explanation, suggestion).",
         f"Language: {request.language}\nCode:\n{request.code}",
         ReviewResponse,
+        provider="google",
     )
     save_run(db, user, "review", request.language, request.code, result.summary)
     return result
@@ -247,7 +216,6 @@ async def review(request: CodeRequest, db: Session = Depends(get_db), user: User
 
 @router.post("/explain", response_model=ExplanationResponse)
 async def explain(request: ExplainRequest, db: Session = Depends(get_db), user: User = Depends(get_current_user)) -> ExplanationResponse:
-    _require_ai_quota(db, user)
     detail = "Use simple, beginner-friendly language" if request.beginner_friendly else "Use concise technical language"
     result = await ask_for_schema(
         "Explain code accurately. Return valid JSON with keys overview (string) and line_explanations "
@@ -255,6 +223,7 @@ async def explain(request: ExplainRequest, db: Session = Depends(get_db), user: 
         "Use one item per meaningful source line.",
         f"Language: {request.language}\nStyle: {detail}\nCode:\n{request.code}",
         ExplanationResponse,
+        provider="groq",
     )
     save_run(db, user, "explain", request.language, request.code, result.overview)
     return result
@@ -262,13 +231,13 @@ async def explain(request: ExplainRequest, db: Session = Depends(get_db), user: 
 
 @router.post("/tests", response_model=TestsResponse)
 async def tests(request: TestRequest, db: Session = Depends(get_db), user: User = Depends(get_current_user)) -> TestsResponse:
-    _require_ai_quota(db, user)
     result = await ask_for_schema(
         "Create meaningful normal, boundary, and invalid-input tests. Return valid JSON with keys framework, "
         "cases (array of objects with name, category normal|boundary|invalid, input, expected_output, explanation), "
         "and code (runnable test code in the requested language/framework). Avoid claiming tests were executed.",
         f"Language: {request.language}\nFramework: {request.framework}\nCode:\n{request.code}",
         TestsResponse,
+        provider="google",
     )
     save_run(db, user, "tests", request.language, request.code, f"{len(result.cases)} suggested test cases.")
     return result

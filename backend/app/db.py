@@ -32,13 +32,20 @@ SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False
 
 
 def migrate_local_schema() -> None:
-    """Add new local-only columns to existing SQLite databases without deleting data."""
-    if engine.dialect.name != "sqlite" or "users" not in inspect(engine).get_table_names():
+    """Add newly introduced columns to existing databases without deleting data."""
+    tables = set(inspect(engine).get_table_names())
+    if "users" not in tables:
         return
-    columns = {column["name"] for column in inspect(engine).get_columns("users")}
-    if "password_hash" not in columns:
-        with engine.begin() as connection:
+    with engine.begin() as connection:
+        user_columns = {column["name"] for column in inspect(engine).get_columns("users")}
+        if "password_hash" not in user_columns:
             connection.execute(text("ALTER TABLE users ADD COLUMN password_hash VARCHAR(256)"))
+        if "user_profiles" in tables:
+            profile_columns = {column["name"] for column in inspect(engine).get_columns("user_profiles")}
+            if "age" not in profile_columns:
+                connection.execute(text("ALTER TABLE user_profiles ADD COLUMN age INTEGER"))
+            if "mobile_number" not in profile_columns:
+                connection.execute(text("ALTER TABLE user_profiles ADD COLUMN mobile_number VARCHAR(32)"))
 
 
 def get_db() -> Generator[Session, None, None]:

@@ -1,7 +1,49 @@
 import ast
 import re
+import shutil
+import subprocess
 
 from app.schemas import Finding
+
+
+def analyze_javascript_syntax(code: str) -> Finding | None:
+    node_path = shutil.which("node")
+    if node_path is None:
+        return None
+
+    try:
+        result = subprocess.run(
+            [node_path, "--input-type=module", "--check", "-"],
+            input=code,
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return Finding(
+            severity="info",
+            message="JavaScript syntax check timed out",
+            explanation="The local syntax checker did not finish within three seconds.",
+            suggestion="Try checking a smaller source file.",
+        )
+
+    if result.returncode == 0:
+        return None
+
+    output = result.stderr or result.stdout
+    line_match = re.search(r"\[stdin\]:(\d+)", output)
+    syntax_message = next(
+        (line.strip() for line in output.splitlines() if line.strip().startswith("SyntaxError:")),
+        "JavaScript syntax error",
+    )
+    return Finding(
+        line=int(line_match.group(1)) if line_match else None,
+        severity="error",
+        message=syntax_message.removeprefix("SyntaxError:").strip(),
+        explanation="The JavaScript parser could not parse this source, so it will not run.",
+        suggestion="Check the reported line for missing or unexpected tokens, brackets, or punctuation.",
+    )
 
 
 def analyze_python(code: str) -> list[Finding]:
@@ -80,6 +122,10 @@ def analyze_python(code: str) -> list[Finding]:
 def analyze_code(code: str, language: str) -> list[Finding]:
     if language == "python":
         return analyze_python(code)
+    if language == "javascript":
+        syntax_finding = analyze_javascript_syntax(code)
+        if syntax_finding:
+            return [syntax_finding]
 
     findings: list[Finding] = []
     if language in {"javascript", "c", "cpp"}:
