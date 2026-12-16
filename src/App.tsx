@@ -4,7 +4,7 @@ import {
   Activity, ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, BadgeCheck, BookOpen, Braces,
   Bug, Check, ChevronDown, ChevronRight, CircleHelp, Clock3, Code2,
   Copy, FileCode2, FileSearch, FlaskConical, History, LayoutDashboard,
-  Lightbulb, LoaderCircle, LockKeyhole, LogOut, Mail, Menu,
+  Eye, Lightbulb, LoaderCircle, LockKeyhole, LogOut, Mail, Menu,
   PanelLeftClose, Play, Plus, Search, Settings2, Shield, ShieldAlert, Sparkles,
   Terminal, Trash2, WandSparkles, X,
 } from 'lucide-react'
@@ -78,6 +78,20 @@ const languageLabel: Record<Language, string> = {
   css: 'CSS', sql: 'SQL', csharp: 'C#', php: 'PHP', json: 'JSON',
 }
 
+function buildMarkupPreview(language: Language, code: string): string {
+  const policy = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data: blob:; font-src data:; connect-src \'none\'; form-action \'none\'; frame-src \'none\'; object-src \'none\'; base-uri \'none\'">'
+  if (language === 'css') {
+    const safeStyles = code.replace(/<\/style/gi, '\\3C /style')
+    return `<!doctype html><html><head>${policy}<style>${safeStyles}</style></head><body><main><h1>CSS preview</h1><p>Your styles are applied to this sample page.</p><button>Sample button</button></main></body></html>`
+  }
+
+  const headTag = /<head\b[^>]*>/i
+  if (headTag.test(code)) return code.replace(headTag, (tag) => `${tag}${policy}`)
+  const htmlTag = /<html\b[^>]*>/i
+  if (htmlTag.test(code)) return code.replace(htmlTag, (tag) => `${tag}<head>${policy}</head>`)
+  return `<!doctype html><html><head>${policy}</head><body>${code}</body></html>`
+}
+
 const tools: { id: Tool; label: string; icon: typeof Code2; description: string; color: string }[] = [
   { id: 'generate', label: 'Code generator', icon: WandSparkles, description: 'Turn ideas into code', color: 'violet' },
   { id: 'analyze', label: 'Error detector', icon: Bug, description: 'Catch issues early', color: 'orange' },
@@ -127,6 +141,7 @@ function App() {
   const [mobileOpen, setMobileOpen] = useState(false)
   const [copied, setCopied] = useState(false)
   const [consoleOpen, setConsoleOpen] = useState(false)
+  const [previewDocument, setPreviewDocument] = useState<string | null>(null)
   const [executionLines, setExecutionLines] = useState<ExecutionLine[]>([])
   const [executionStatus, setExecutionStatus] = useState<'idle' | 'running' | 'complete' | 'error' | 'unsupported' | 'timeout'>('idle')
   const [query, setQuery] = useState('')
@@ -137,6 +152,8 @@ function App() {
   const [providerLimitsError, setProviderLimitsError] = useState('')
   const executionFrameRef = useRef<HTMLIFrameElement | null>(null)
   const executionRef = useRef<{ channel: string; timeout: number; onMessage: (event: MessageEvent) => void } | null>(null)
+  const pythonWorkerRef = useRef<Worker | null>(null)
+  const pythonTimeoutRef = useRef<number | null>(null)
   const runnerAbortRef = useRef<AbortController | null>(null)
   const page = pages[active]
   const activeTool = tools.find((tool) => tool.id === active)
@@ -144,6 +161,11 @@ function App() {
   function clearExecution() {
     runnerAbortRef.current?.abort()
     runnerAbortRef.current = null
+    pythonWorkerRef.current?.terminate()
+    pythonWorkerRef.current = null
+    if (pythonTimeoutRef.current !== null) window.clearTimeout(pythonTimeoutRef.current)
+    pythonTimeoutRef.current = null
+    setPreviewDocument(null)
     if (executionFrameRef.current) executionFrameRef.current.srcdoc = ''
     const execution = executionRef.current
     if (!execution) return
@@ -153,10 +175,17 @@ function App() {
   }
 
   useEffect(() => () => {
+    runnerAbortRef.current?.abort()
+    runnerAbortRef.current = null
+    pythonWorkerRef.current?.terminate()
+    pythonWorkerRef.current = null
+    if (pythonTimeoutRef.current !== null) window.clearTimeout(pythonTimeoutRef.current)
+    pythonTimeoutRef.current = null
     const execution = executionRef.current
     if (execution) {
       window.clearTimeout(execution.timeout)
       window.removeEventListener('message', execution.onMessage)
+      executionRef.current = null
     }
   }, [])
 
@@ -315,9 +344,19 @@ function App() {
       }
       return
     }
-    if (language === 'html' || language === 'css' || language === 'sql') {
-      setExecutionLines([{ kind: 'info', text: `${languageLabel[language]} needs a preview or database runtime, which is not configured in this IDE yet.` }])
+    if (language === 'html' || language === 'css') {
+      setPreviewDocument(buildMarkupPreview(language, code))
+      setConsoleOpen(false)
+      setExecutionStatus('complete')
+      return
+    }
+    if (language === 'sql') {
+      setExecutionLines([{ kind: 'info', text: 'SQL needs a database connection, which is not configured in this IDE yet.' }])
       setExecutionStatus('unsupported')
+      return
+    }
+    if (language === 'python') {
+      void runPythonInBrowser()
       return
     }
     if (language !== 'javascript') {
@@ -391,6 +430,60 @@ function App() {
         URL.revokeObjectURL(workerUrl);
       };
     <\/script>`
+  }
+
+  function runPythonInBrowser() {
+    setExecutionStatus('running')
+    let outputCount = 0
+    let finished = false
+    let executionFailed = false
+    const channel = window.crypto.randomUUID()
+    const worker = new Worker(new URL('./pythonRunner.worker.ts', import.meta.url), { type: 'module' })
+    pythonWorkerRef.current = worker
+
+    const finish = (status: 'complete' | 'error' | 'timeout', message?: string) => {
+      if (finished) return
+      finished = true
+      if (pythonTimeoutRef.current !== null) window.clearTimeout(pythonTimeoutRef.current)
+      pythonTimeoutRef.current = null
+      worker.terminate()
+      if (pythonWorkerRef.current === worker) pythonWorkerRef.current = null
+      if (message) setExecutionLines((lines) => [...lines, { kind: 'error', text: message }])
+      setExecutionStatus(status)
+    }
+
+    pythonTimeoutRef.current = window.setTimeout(
+      () => finish('timeout', 'Python runtime took too long to start. Try running it again.'),
+      90000,
+    )
+    worker.onmessage = (event: MessageEvent<{ channel: string; kind: string; text?: string }>) => {
+      const message = event.data
+      if (message.channel !== channel || finished) return
+      if (message.kind === 'ready') {
+        if (pythonTimeoutRef.current !== null) window.clearTimeout(pythonTimeoutRef.current)
+        pythonTimeoutRef.current = window.setTimeout(
+          () => finish('timeout', 'Python execution stopped after 8 seconds to keep the workspace responsive.'),
+          8000,
+        )
+        return
+      }
+      if (message.kind === 'log' || message.kind === 'error') {
+        if (outputCount < 100) {
+          outputCount += 1
+          if (message.kind === 'error') executionFailed = true
+          setExecutionLines((lines) => [...lines, {
+            kind: message.kind as ExecutionLine['kind'],
+            text: typeof message.text === 'string' ? message.text.slice(0, 2000) : 'Output could not be displayed.',
+          }])
+        }
+        return
+      }
+      if (message.kind === 'done') {
+        finish(executionFailed ? 'error' : 'complete')
+      }
+    }
+    worker.onerror = (event) => finish('error', event.message || 'The Python browser runtime failed to start.')
+    worker.postMessage({ channel, code })
   }
 
   async function runWithLocalPiston() {
@@ -611,7 +704,7 @@ function App() {
                 <div className="panel-topline">
                   <div className="panel-title"><span className={`tool-icon mini ${activeTool?.color ?? 'blue'}`}>{activeTool ? <activeTool.icon size={14} /> : <Code2 size={14} />}</span><strong>{active === 'generate' ? 'Describe your idea' : active === 'ide' ? 'Code editor' : 'Your code'}</strong></div>
                   <div className="panel-controls">
-                    {active === 'ide' && <button className="ide-run-button" onClick={runCode} disabled={executionStatus === 'running'} title="Run code in the local sandbox">
+                    {active === 'ide' && <button className="ide-run-button" onClick={runCode} disabled={executionStatus === 'running'} title={language === 'html' || language === 'css' ? 'Preview HTML or CSS' : 'Run code in the local sandbox'}>
                       {executionStatus === 'running' ? <LoaderCircle size={13} className="spin" /> : <Play size={13} fill="currentColor" />}
                       Run
                     </button>}
@@ -654,6 +747,20 @@ function App() {
                   <div className="ide-console-output" role="log" aria-live="polite">
                     {executionLines.length ? executionLines.map((line, index) => <div className={`console-line console-${line.kind}`} key={`${index}-${line.text}`}><span>{line.kind === 'error' ? '×' : line.kind === 'warn' ? '!' : '›'}</span><pre>{line.text}</pre></div>) : <span className="console-placeholder">Run your code to see output here.</span>}
                   </div>
+                </div>}
+                {active === 'ide' && previewDocument && <div className="ide-preview-panel">
+                  <div className="ide-console-header">
+                    <span><Eye size={13} /> Preview</span>
+                    <span className="execution-status status-complete">HTML/CSS</span>
+                    <button onClick={() => setPreviewDocument(null)} aria-label="Close preview"><X size={13} /></button>
+                  </div>
+                  <iframe
+                    className="ide-preview-frame"
+                    title="HTML and CSS preview"
+                    sandbox=""
+                    referrerPolicy="no-referrer"
+                    srcDoc={previewDocument}
+                  />
                 </div>}
                 <div className="editor-footer">
                   <span><span className="language-dot" />{languageLabel[language]}</span>

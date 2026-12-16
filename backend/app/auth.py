@@ -84,16 +84,17 @@ async def _local_signup(request: AuthRequest, db: Session) -> AuthResponse:
     salt = secrets.token_bytes(16)
     password_hash = await run_in_threadpool(_hash_password, request.password, salt)
     db.add(user)
-    db.add(UserProfile(user_id=user.id, display_name=request.email.split("@", maxsplit=1)[0]))
-    db.add(
-        LocalCredential(
-            user_id=user.id,
-            password_salt=salt.hex(),
-            password_hash=password_hash.hex(),
-        )
-    )
-    db.add(UserSubscription(user_id=user.id, plan_id=free_plan.id))
     try:
+        db.flush()
+        db.add(UserProfile(user_id=user.id, display_name=request.email.split("@", maxsplit=1)[0]))
+        db.add(
+            LocalCredential(
+                user_id=user.id,
+                password_salt=salt.hex(),
+                password_hash=password_hash.hex(),
+            )
+        )
+        db.add(UserSubscription(user_id=user.id, plan_id=free_plan.id))
         db.flush()
         return _new_local_session(db, user)
     except IntegrityError as exc:

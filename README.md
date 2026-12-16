@@ -30,7 +30,7 @@ Requirements: Node.js, Python 3.10+, and optionally Docker for PostgreSQL.
    - Provider rate limits are controlled by Google/Groq and vary by project, organization, tier, model, and time window. CodeGuard does not add a separate per-user request quota. Groq's latest request/token limits are read from response headers. Google Gemini does not return the project's full RPM/TPM/RPD limits in normal API responses; view the live project limits at https://aistudio.google.com/rate-limit?timeRange=last-28-days. Groq's limits page is https://console.groq.com/settings/limits.
    - `AI_PROVIDER`, `AI_MODEL`, and `AI_BASE_URL` remain available for the optional OpenAI-compatible single-provider setup. Keep provider keys in `backend/.env`.
    - Never put real API keys in `.env.example`.
-   - To enable IDE execution for Python, C/C++, TypeScript, Java, Go, Rust, C#, and PHP, run a self-hosted Piston service locally and set `CODE_RUNNER_URL=http://127.0.0.1:2000` in `backend/.env`. The backend rejects public runner URLs; code is sent only to the configured local/private runner. JavaScript runs in an isolated browser worker, while JSON is validated in the browser. HTML, CSS, and SQL currently have editor support but need a preview/database runtime to execute. The Python (Flask) template requires Flask to be installed in the selected Piston runtime.
+   - To enable IDE execution for Python, C/C++, TypeScript, Java, Go, Rust, C#, and PHP, run a self-hosted Piston service locally and set `CODE_RUNNER_URL=http://127.0.0.1:2000` in `backend/.env`. The backend rejects public runner URLs; code is sent only to the configured local/private runner. In the Code Playground, Python runs locally in the browser using Pyodide, JavaScript runs in an isolated browser worker, JSON is validated in the browser, and HTML/CSS render in a sandboxed preview. SQL needs a database runtime. The Python (Flask) template requires Flask to be installed in the selected Piston runtime.
 
 4. Start the API in the backend terminal:
 
@@ -52,7 +52,7 @@ The schema includes `subscription_plans` and `user_subscriptions` as subscriptio
 
 The Error Finder uses Python's AST parser for Python and Node.js syntax checking for JavaScript when Node.js is installed. C and C++ checks are lightweight static checks, not compiler diagnostics; no static checker guarantees finding every bug.
 
-The signed-in workspace includes a Code Playground with Monaco syntax support for Python, Flask templates, JavaScript, TypeScript, C, C++, Java, Go, Rust, C#, PHP, HTML, CSS, SQL, and JSON. JavaScript runs in a temporary sandboxed browser worker with a three-second timeout; JSON can be validated locally. Compiled/interpreted languages run only when the optional self-hosted Piston service is configured. HTML, CSS, and SQL are editor-only until a preview or database runtime is added.
+The signed-in workspace includes a Code Playground with Monaco syntax support for Python, Flask templates, JavaScript, TypeScript, C, C++, Java, Go, Rust, C#, PHP, HTML, CSS, SQL, and JSON. Python runs in a browser worker using locally bundled Pyodide assets; JavaScript runs in a temporary sandboxed browser worker with a three-second timeout; JSON can be validated locally. HTML and CSS render in an isolated preview that disables scripts and network access. SQL needs a database runtime. Other compiled/interpreted languages run only when the optional self-hosted Piston service is configured.
 
 ## API
 

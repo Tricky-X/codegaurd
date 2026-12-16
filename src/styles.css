@@ -213,6 +213,10 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 .ide-workspace-grid{grid-template-columns:minmax(0,1fr)}
 .ide-workspace-grid .editor-panel{height:min(68vh,680px);min-height:430px}
 .ide-workspace-grid .editor-panel.console-open{height:min(82vh,820px);min-height:570px}
+.ide-preview-panel{margin-top:12px;overflow:hidden;border:1px solid #252b39;border-radius:8px;background:#0b0e15}
+.ide-preview-panel .ide-console-header{justify-content:flex-start}
+.ide-preview-panel .ide-console-header button{margin-left:auto}
+.ide-preview-frame{display:block;width:100%;height:330px;border:0;background:#fff}
 .dashboard-tool-actions{display:flex;align-items:center;gap:14px}
 .auth-return{display:flex;align-items:center;gap:6px;border:0;background:transparent;color:#9da8c0;padding:0;margin:0 0 25px;font-size:9px}
 .auth-return:hover{color:#dce4ff}
