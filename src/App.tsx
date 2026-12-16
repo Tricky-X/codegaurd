@@ -290,7 +290,6 @@ function App() {
   function changeLanguage(value: Language) {
     clearExecution()
     setLanguage(value)
-    if (active !== 'generate') setCode(active === 'ide' ? ideHelloWorld[value] : snippets[value])
     setResult(null)
     setError('')
     setConsoleOpen(false)

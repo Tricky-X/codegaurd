@@ -6,6 +6,8 @@ CodeGuard AI is a React + TypeScript coding workspace backed by FastAPI and a lo
 
 Requirements: Node.js, Python 3.10+, and optionally Docker for PostgreSQL.
 
+After setup, Windows users can start the API and frontend together from the project folder with `py launch_codeguard.py`. It opens the app in the browser and reuses services that are already running.
+
 1. Install frontend dependencies:
 
    ```powershell
